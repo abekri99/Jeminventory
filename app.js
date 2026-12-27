@@ -208,10 +208,9 @@ async function excel() {
     c.border = { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } };
     if (n === 3) c.font = { bold: true };
   }); });
-  const expense = db.trades.filter(t => t.kind === 'buy').reduce((sum, t) => sum + t.total, 0);
   const stockValue = db.items.reduce((sum, i) => sum + total(i) * (i.price || 0), 0);
   ws.addRow([]);
-  [['Total expense', expense], ['Total stock value', stockValue]].forEach(([label, value]) => {
+  [['Total stock value', stockValue]].forEach(([label, value]) => {
     const row = ws.addRow([null, label, null, null, null, null, null, value]);
     ['B', 'H'].forEach(c => row.getCell(c).font = { bold: true });
     row.getCell('H').numFmt = '#,##0.##';
