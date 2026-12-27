@@ -72,3 +72,27 @@ button.plus{color:#18753a}button.minus{color:#c2410c}
   td[data-label=No]::after{content:"."}
   tr td[data-label=Medicine]{padding-left:42px}
 }
+/* Report panels */
+#tools .date{display:flex;align-items:center;gap:6px;margin:0}
+.panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px;width:100%}
+.panel{background:#fff;border:1px solid var(--line);border-top:4px solid var(--brand);border-radius:12px;padding:14px 16px}
+.panel.profit{border-top-color:#18753a}.panel.purchases{border-top-color:#2563a8}.panel.stock{border-top-color:#c45a00}.panel.top{border-top-color:#7b3fa0}
+.panel h3{display:flex;justify-content:space-between;align-items:baseline;margin:0 0 6px;font-size:17px}
+.panel em{font-size:12px;font-style:normal;font-weight:400;color:#566b75}
+.line{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:9px 0;border-top:1px solid var(--line)}
+.line b{font-size:18px;white-space:nowrap}
+.line.key b{font-size:24px}
+.panel p{margin:6px 0 0;font-size:13px;color:#566b75}
+.panel ol{margin:0;padding:0;list-style:none;counter-reset:n}
+.panel li{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--line);counter-increment:n}
+.panel li::before{content:counter(n);flex:none;width:24px;height:24px;border-radius:50%;background:#f0e7f5;text-align:center;font-size:13px;line-height:24px}
+.panel li span{flex:1;min-width:0;overflow-wrap:anywhere}
+.panel li i{display:block;font-size:12px;font-style:normal;color:#566b75}
+/* Excel export choices */
+.choices{display:grid;gap:8px;margin-bottom:14px}
+.choice{display:flex;align-items:center;gap:12px;margin:0;padding:12px;border:2px solid var(--line);border-radius:10px;cursor:pointer}
+.choice input{flex:none;width:18px;min-height:18px;margin:0;accent-color:var(--brand)}
+.choice span{font-size:24px}
+.choice i{display:block;font-size:13px;font-style:normal;color:#566b75}
+.choice:has(:checked){border-color:var(--brand);background:#e6f2f3}
+.choice:focus-within{outline:3px solid #e8a317;outline-offset:2px}
