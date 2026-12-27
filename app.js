@@ -80,21 +80,53 @@ const actions = {
     need(buy || qty <= old, `Only ${old} in stock`);
     // Keep the earliest expiry while old stock remains
     if (buy && d.exp && (!old || !i.exp || d.exp < i.exp)) i.exp = d.exp;
+    // Weighted average cost: only purchases change the unit price
+    const prevPrice = i.price || 0;
+    if (buy) i.price = old && prevPrice ? Math.round((old * prevPrice + qty * price) / (old + qty) * 100) / 100 : price;
     i.parts.push(buy ? qty : -qty);
     db.trades.push({ id: db.nextId++, kind: buy ? 'buy' : 'sell', itemId: i.id, name: i.name, qty, price, total: qty * price,
-      party: d.party.trim(), seller: d.seller?.trim() || '', date: d.date, exp: d.exp || '' });
-    log(i.name, `${buy ? 'Bought from' : 'Sold to'} ${d.party}${buy ? '' : ' by ' + d.seller}: ${buy ? '+' : '-'}${qty} at ${price}, total ${old} → ${total(i)}`);
+      party: d.party.trim(), seller: d.seller?.trim() || '', date: d.date, exp: d.exp || '', ...(buy && { prevPrice }) });
+    log(i.name, `${buy ? 'Bought from' : 'Sold to'} ${d.party}${buy ? '' : ' by ' + d.seller}: ${buy ? '+' : '-'}${qty} at ${price}, total ${old} → ${total(i)}${i.price !== prevPrice ? `, unit price ${prevPrice} → ${i.price}` : ''}`);
   },
   undo(d) {
     const t = db.trades.find(x => x.id === +d.id); need(t, 'Record not found');
     const i = find(t.itemId), change = t.kind === 'buy' ? -t.qty : t.qty;
     need(total(i) + change >= 0, 'Cannot undo: that stock was already sold');
+    // Take the undone purchase back out of the average (older records have no prevPrice)
+    if (t.kind === 'buy' && t.prevPrice !== undefined) {
+      const left = total(i) - t.qty;
+      i.price = left && t.prevPrice ? Math.max(0, Math.round((total(i) * i.price - t.total) / left * 100) / 100) : t.prevPrice;
+    }
     i.parts.push(change);
     db.trades = db.trades.filter(x => x !== t);
     log(i.name, `Undid ${t.kind} of ${t.qty} (${t.party}), total now ${total(i)}`);
   }
 };
 
+
+// Purchases, sales and summary files. They follow the From and To dates on the Reports tab.
+async function report(kind) {
+  const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet(kind);
+  const list = k => db.trades.filter(t => t.kind === k && (!from || t.date >= from) && (!to || t.date <= to));
+  const sum = k => list(k).reduce((a, t) => a + t.total, 0);
+  ws.addRow([`JEMAL ${kind.toUpperCase()}`]);
+  ws.addRow([from || to ? `From ${from || 'start'} to ${to || 'today'}` : 'All dates']);
+  if (kind === 'Summary') {
+    ws.addRows([['Total expense', sum('buy')], ['Total income', sum('sell')], ['Sales minus purchases', sum('sell') - sum('buy')],
+      ['Stock value now', db.items.reduce((a, i) => a + total(i) * (i.price || 0), 0)]]);
+    [28, 16].forEach((w, k) => ws.getColumn(k + 1).width = w);
+    ws.getColumn(2).numFmt = '#,##0.##';
+  } else {
+    const buy = kind === 'Purchases', k = buy ? 'buy' : 'sell';
+    ws.addRow(['Date', 'Medicine', buy ? 'Supplier' : 'Customer', ...(buy ? [] : ['Sold by']), 'Qty', 'Price', 'Total']);
+    list(k).forEach(t => ws.addRow([t.date, t.name, t.party, ...(buy ? [] : [t.seller]), t.qty, t.price, t.total]));
+    ws.addRow(['Total', ...Array(buy ? 4 : 5).fill(null), sum(k)]).font = { bold: true };
+    (buy ? [12, 44, 22, 8, 11, 13] : [12, 44, 22, 18, 8, 11, 13]).forEach((w, n) => ws.getColumn(n + 1).width = w);
+    ws.getRow(3).font = { bold: true };
+  }
+  ws.getCell('A1').font = { bold: true, size: 16 };
+  await saveFile(`jemal-${kind.toLowerCase()}.xlsx`, await wb.xlsx.writeBuffer());
+}
 
 async function excel() {
   const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Inventory', { pageSetup: { fitToPage: true, fitToHeight: 0, paperSize: 9 } });
@@ -227,7 +259,9 @@ function render() {
     `<button class="${t === tab ? 'on' : ''}" onclick="tab='${t}';query='';render()">${t}</button>`).join('');
   $('#tools').innerHTML = tools(); $('#table').innerHTML = rows();
 }
-$('#excel').onclick = () => excel().catch(() => {});
+$('#excel').onclick = () => open('Export to Excel',
+  `<label>Which file?<select name="kind">${['Inventory', 'Purchases', 'Sales', 'Summary'].map(k => `<option>${k}</option>`).join('')}</select></label>`,
+  d => d.kind === 'Inventory' ? excel() : report(d.kind));
 $('#backup').onclick = () => saveFile('jemal-inventory-backup.json', JSON.stringify(db)).catch(() => {});
 $('#restore').onchange = async e => {
   const text = await e.target.files[0].text(); e.target.value = '';
