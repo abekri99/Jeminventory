@@ -85,7 +85,7 @@ const actions = {
     if (buy) i.price = old && prevPrice ? Math.round((old * prevPrice + qty * price) / (old + qty) * 100) / 100 : price;
     i.parts.push(buy ? qty : -qty);
     db.trades.push({ id: db.nextId++, kind: buy ? 'buy' : 'sell', itemId: i.id, name: i.name, qty, price, total: qty * price,
-      party: d.party.trim(), seller: d.seller?.trim() || '', date: d.date, exp: d.exp || '', ...(buy && { prevPrice }) });
+      party: d.party.trim(), seller: d.seller?.trim() || '', date: d.date, exp: d.exp || '', ...(buy ? { prevPrice } : { cost: prevPrice }) });
     log(i.name, `${buy ? 'Bought from' : 'Sold to'} ${d.party}${buy ? '' : ' by ' + d.seller}: ${buy ? '+' : '-'}${qty} at ${price}, total ${old} → ${total(i)}${i.price !== prevPrice ? `, unit price ${prevPrice} → ${i.price}` : ''}`);
   },
   undo(d) {
@@ -97,12 +97,63 @@ const actions = {
       const left = total(i) - t.qty;
       i.price = left && t.prevPrice ? Math.max(0, Math.round((total(i) * i.price - t.total) / left * 100) / 100) : t.prevPrice;
     }
+    // A returned sale goes back into the average at the cost it left with
+    if (t.kind === 'sell' && t.cost) i.price = Math.round((total(i) * i.price + t.qty * t.cost) / (total(i) + t.qty) * 100) / 100;
     i.parts.push(change);
     db.trades = db.trades.filter(x => x !== t);
     log(i.name, `Undid ${t.kind} of ${t.qty} (${t.party}), total now ${total(i)}`);
   }
 };
 
+
+// Every report figure, for both the panels and the Summary file
+function stats() {
+  const inDates = t => (!from || t.date >= from) && (!to || t.date <= to);
+  const list = k => db.trades.filter(t => t.kind === k && inDates(t));
+  const sum = (a, f) => a.reduce((n, x) => n + f(x), 0);
+  const sold = list('sell'), sales = sum(sold, t => t.total), purchases = sum(list('buy'), t => t.total);
+  let cogs = 0, estimated = 0;
+  const top = new Map();
+  sold.forEach(t => {
+    // Older sales have no saved cost: use the current unit price
+    const unit = t.cost || db.items.find(i => i.id === t.itemId)?.price || 0;
+    if (!t.cost) estimated++;
+    cogs += unit * t.qty;
+    const m = top.get(t.itemId) || { name: t.name, qty: 0, sales: 0, profit: 0 };
+    m.qty += t.qty; m.sales += t.total; m.profit += t.total - unit * t.qty;
+    top.set(t.itemId, m);
+  });
+  const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() + 3);
+  const soon = d.toLocaleDateString('en-CA').slice(0, 7);
+  const value = i => total(i) * (i.price || 0);
+  return { sales, cogs, profit: sales - cogs, margin: sales ? (sales - cogs) / sales * 100 : 0, estimated,
+    purchases, cash: sales - purchases, stock: sum(db.items, value),
+    expiring: sum(db.items.filter(i => i.exp && i.exp <= soon), value),
+    low: db.items.filter(i => total(i) <= i.low).length,
+    top: [...top.values()].sort((a, b) => b.sales - a.sales).slice(0, 5) };
+}
+
+function panels() {
+  const s = stats();
+  const line = (label, value, cls = '') => `<div class="line ${cls}"><span>${label}</span><b>${value}</b></div>`;
+  const sign = n => n < 0 ? 'minus' : 'plus';
+  const panel = (cls, title, note, body) => `<section class="panel ${cls}"><h3>${title}<em>${note}</em></h3>${body}</section>`;
+  const period = from || to ? 'selected dates' : 'all dates';
+  return `<div class="panels">` +
+    panel('profit', 'Sales and profit', period,
+      line('Total sales', money(s.sales)) + line('Cost of goods sold', money(s.cogs)) +
+      line('Net profit from sales', money(s.profit), 'key ' + sign(s.profit)) + line('Profit margin', s.margin.toFixed(1) + '%') +
+      (s.estimated ? `<p>Cost is estimated for ${s.estimated} sale(s).</p>` : '')) +
+    panel('purchases', 'Purchases', period,
+      line('Total purchases', money(s.purchases), 'key') + line('Cash flow (sales − purchases)', money(s.cash), sign(s.cash))) +
+    panel('stock', 'Stock', 'today',
+      line('Value of remaining stock', money(s.stock), 'key') + line('Expired and expiring (3 months)', money(s.expiring), s.expiring ? 'minus' : '') +
+      line('Low stock medicines', s.low)) +
+    panel('top', 'Top sellers', period, s.top.length
+      ? '<ol>' + s.top.map(m => `<li><span>${esc(m.name)}<i>${m.qty} sold · profit ${money(m.profit)}</i></span><b>${money(m.sales)}</b></li>`).join('') + '</ol>'
+      : '<p>No sales in this period.</p>') +
+    `</div>`;
+}
 
 // Title and subtitle: merged across the table, centred, with room to breathe
 function titleBox(ws, last) {
@@ -123,9 +174,13 @@ async function report(kind) {
   ws.addRow([`JEMAL ${kind.toUpperCase()}`]);
   ws.addRow([from || to ? `From ${from || 'start'} to ${to || 'today'}` : 'All dates']);
   if (kind === 'Summary') {
-    ws.addRows([['Total expense', sum('buy')], ['Total income', sum('sell')], ['Sales minus purchases', sum('sell') - sum('buy')],
-      ['Stock value now', db.items.reduce((a, i) => a + total(i) * (i.price || 0), 0)]]);
-    [28, 16].forEach((w, k) => ws.getColumn(k + 1).width = w);
+    const s = stats();
+    ws.addRows([['Total sales', s.sales], ['Cost of goods sold', s.cogs], ['Net profit from sales', s.profit],
+      ['Profit margin %', Math.round(s.margin * 10) / 10], ['Total purchases', s.purchases], ['Cash flow', s.cash],
+      ['Stock value now', s.stock], ['Expired and expiring value', s.expiring], ['Low stock medicines', s.low]]);
+    if (s.estimated) ws.addRow([`Cost estimated for ${s.estimated} sale(s)`]);
+    ws.addRows([[], ['Top sellers', 'Sales'], ...s.top.map(m => [m.name, m.sales])]);
+    [44, 16].forEach((w, k) => ws.getColumn(k + 1).width = w);
     ws.getColumn(2).numFmt = '#,##0.##';
   } else {
     const buy = kind === 'Purchases', k = buy ? 'buy' : 'sell';
@@ -254,10 +309,8 @@ function rows() {
 }
 function tools() {
   if (tab === 'Reports') {
-    const sum = k => db.trades.filter(t => t.kind === k && (!from || t.date >= from) && (!to || t.date <= to)).reduce((a, t) => a + t.total, 0);
-    const stat = (l, v) => `<div class="stat">${l}<b>${money(v)}</b></div>`;
-    return `From <input type="date" value="${from}" onchange="from=this.value;render()"> To <input type="date" value="${to}" onchange="to=this.value;render()">` +
-      stat('Total expense', sum('buy')) + stat('Total income', sum('sell')) + stat('Net profit', sum('sell') - sum('buy'));
+    const date = (label, name, value) => `<label class="date">${label}<input type="date" value="${value}" onchange="${name}=this.value;render()"></label>`;
+    return date('From', 'from', from) + date('To', 'to', to) + panels();
   }
   const add = { Inventory: `<button onclick="editItem()">Add medicine</button>`, Buy: `<button class="buy" onclick="trade('buy')">New purchase</button>`, Sell: `<button class="sell" onclick="trade('sell')">New sale</button>` }[tab] || '';
   const order = tab === 'Inventory' ? `<select onchange="sort=this.value;render()">${[['no', 'Sheet order'], ['name', 'By name'], ['qty', 'Lowest quantity'], ['exp', 'Earliest expiry'], ['updated', 'Recently updated']]
@@ -270,7 +323,9 @@ function render() {
   $('#tools').innerHTML = tools(); $('#table').innerHTML = rows();
 }
 $('#excel').onclick = () => open('Export to Excel',
-  `<label>Which file?<select name="kind">${['Inventory', 'Purchases', 'Sales', 'Summary'].map(k => `<option>${k}</option>`).join('')}</select></label>`,
+  `<div class="choices">${[['Inventory', '📦', 'Stock list with prices'], ['Purchases', '🛒', 'What you bought, from whom'],
+    ['Sales', '💵', 'What you sold, and to whom'], ['Summary', '📊', 'Profit, stock and top sellers']]
+    .map(([k, icon, text], n) => `<label class="choice"><input type="radio" name="kind" value="${k}" ${n ? '' : 'checked'}><span>${icon}</span><div><b>${k}</b><i>${text}</i></div></label>`).join('')}</div>`,
   d => d.kind === 'Inventory' ? excel() : report(d.kind));
 $('#backup').onclick = () => saveFile('jemal-inventory-backup.json', JSON.stringify(db)).catch(() => {});
 $('#restore').onchange = async e => {
