@@ -104,6 +104,17 @@ const actions = {
 };
 
 
+// Title and subtitle: merged across the table, centred, with room to breathe
+function titleBox(ws, last) {
+  [[1, 34, 18], [2, 22, 12]].forEach(([n, height, size]) => {
+    ws.mergeCells(`A${n}:${last}${n}`);
+    ws.getRow(n).height = height;
+    const c = ws.getCell(`A${n}`);
+    c.alignment = { horizontal: 'center', vertical: 'middle' };
+    c.font = { bold: n === 1, size };
+  });
+}
+
 // Purchases, sales and summary files. They follow the From and To dates on the Reports tab.
 async function report(kind) {
   const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet(kind);
@@ -124,7 +135,7 @@ async function report(kind) {
     (buy ? [12, 44, 22, 8, 11, 13] : [12, 44, 22, 18, 8, 11, 13]).forEach((w, n) => ws.getColumn(n + 1).width = w);
     ws.getRow(3).font = { bold: true };
   }
-  ws.getCell('A1').font = { bold: true, size: 16 };
+  titleBox(ws, kind === 'Summary' ? 'B' : kind === 'Purchases' ? 'F' : 'G');
   await saveFile(`jemal-${kind.toLowerCase()}.xlsx`, await wb.xlsx.writeBuffer());
 }
 
@@ -137,8 +148,7 @@ async function excel() {
       i.price || null, i.price ? { formula: `E${r}*G${r}`, result: total(i) * i.price } : null]);
   });
   [6, 44, 8, 14, 10, 10, 11, 13].forEach((w, k) => ws.getColumn(k + 1).width = w);
-  ['A1:H1', 'A2:H2'].forEach(c => { ws.mergeCells(c); ws.getCell(c.split(':')[0]).alignment = { horizontal: 'center' }; });
-  ws.getCell('A1').font = { bold: true, size: 18 };
+  titleBox(ws, 'H');
   ws.eachRow((row, n) => { if (n > 2) row.eachCell({ includeEmpty: true }, c => {
     c.border = { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } };
     if (n === 3) c.font = { bold: true };
