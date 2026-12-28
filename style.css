@@ -88,11 +88,7 @@ button.plus{color:#18753a}button.minus{color:#c2410c}
 .panel li::before{content:counter(n);flex:none;width:24px;height:24px;border-radius:50%;background:#f0e7f5;text-align:center;font-size:13px;line-height:24px}
 .panel li span{flex:1;min-width:0;overflow-wrap:anywhere}
 .panel li i{display:block;font-size:12px;font-style:normal;color:#566b75}
-/* Excel export choices */
-.choices{display:grid;gap:8px;margin-bottom:14px}
-.choice{display:flex;align-items:center;gap:12px;margin:0;padding:12px;border:2px solid var(--line);border-radius:10px;cursor:pointer}
-.choice input{flex:none;width:18px;min-height:18px;margin:0;accent-color:var(--brand)}
-.choice span{font-size:24px}
-.choice i{display:block;font-size:13px;font-style:normal;color:#566b75}
-.choice:has(:checked){border-color:var(--brand);background:#e6f2f3}
-.choice:focus-within{outline:3px solid #e8a317;outline-offset:2px}
+@media (max-width:700px){#tools .date{width:100%}#tools .date input{flex:1}#tools .date{display:grid;grid-template-columns:48px 1fr}}
+@media (max-width:700px){#tools .date{display:grid;grid-template-columns:48px 1fr;width:100%}}
+/* Softer highlight for the field being typed in */
+input:focus,select:focus,input:focus-visible,select:focus-visible{outline:none;border-color:var(--brand);box-shadow:0 0 0 3px #0b5d6626}
