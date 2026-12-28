@@ -57,12 +57,17 @@ const actions = {
     need(+d.price >= 0 && whole(d.low), 'Price and low limit cannot be negative');
     const v = { name: d.name.trim(), unit: d.unit, exp: d.exp, price: +d.price, low: +d.low, note: d.note };
     if (!d.id) {
-      db.items.push({ id: db.nextId++, ...v, parts: [+d.total] });
-      return log(v.name, `Added new medicine, quantity ${d.total}`);
+      const last = db.items.length + 1, no = d.no ? +d.no : last;
+      need(Number.isInteger(no) && no >= 1 && no <= last, `Number must be from 1 to ${last}`);
+      db.items.splice(no - 1, 0, { id: db.nextId++, ...v, parts: [+d.total] });
+      return log(v.name, `Added new medicine at number ${no}, quantity ${d.total}`);
     }
     const i = find(d.id), old = total(i), diff = +d.total - old;
     const changes = Object.keys(v).filter(k => String(i[k]) !== String(v[k])).map(k => `${k}: "${i[k]}" → "${v[k]}"`);
     if (diff) { i.parts.push(diff); changes.push(`quantity ${diff > 0 ? '+' : ''}${diff}, total ${old} → ${d.total}`); }
+    const from = db.items.indexOf(i) + 1, to = d.no ? +d.no : from;
+    need(Number.isInteger(to) && to >= 1 && to <= db.items.length, `Number must be from 1 to ${db.items.length}`);
+    if (to !== from) { db.items.splice(to - 1, 0, ...db.items.splice(from - 1, 1)); changes.push(`number ${from} → ${to}`); }
     Object.assign(i, v);
     if (changes.length) log(i.name, 'Edited ' + changes.join('; '));
   },
@@ -88,6 +93,25 @@ const actions = {
       party: d.party.trim(), seller: d.seller?.trim() || '', date: d.date, exp: d.exp || '', ...(buy ? { prevPrice } : { cost: prevPrice }) });
     log(i.name, `${buy ? 'Bought from' : 'Sold to'} ${d.party}${buy ? '' : ' by ' + d.seller}: ${buy ? '+' : '-'}${qty} at ${price}, total ${old} → ${total(i)}${i.price !== prevPrice ? `, unit price ${prevPrice} → ${i.price}` : ''}`);
   },
+  editTrade(d) {
+    const t = db.trades.find(x => x.id === +d.id); need(t, 'Record not found');
+    const i = find(t.itemId), buy = t.kind === 'buy', qty = +d.qty, price = +d.price, have = total(i);
+    need(Number.isInteger(qty) && qty > 0, 'Quantity must be 1 or more');
+    need(d.price !== '' && price >= 0, 'Enter the price per unit');
+    need(d.party?.trim(), buy ? 'Enter the supplier' : 'Enter the customer');
+    need(buy || d.seller?.trim(), 'Enter who sold it');
+    const change = buy ? qty - t.qty : t.qty - qty, left = have + change, before = i.price;
+    need(left >= 0, buy ? 'Cannot reduce: that stock was already sold' : `Only ${have + t.qty} available`);
+    // Keep the average price in step (older records never changed it)
+    let value = null;
+    if (buy && t.prevPrice !== undefined) value = have * i.price - t.total + qty * price;
+    if (!buy && t.cost) value = have * i.price + change * t.cost;
+    if (value !== null && left) i.price = Math.max(0, Math.round(value / left * 100) / 100);
+    if (change) i.parts.push(change);
+    const was = `${t.qty} at ${t.price}`;
+    Object.assign(t, { qty, price, total: qty * price, party: d.party.trim(), seller: d.seller?.trim() || '', date: d.date });
+    log(i.name, `Edited ${t.kind} (${t.party}): ${was} → ${qty} at ${price}, stock ${have} → ${left}${i.price !== before ? `, unit price ${before} → ${i.price}` : ''}`);
+  },
   undo(d) {
     const t = db.trades.find(x => x.id === +d.id); need(t, 'Record not found');
     const i = find(t.itemId), change = t.kind === 'buy' ? -t.qty : t.qty;
@@ -101,7 +125,7 @@ const actions = {
     if (t.kind === 'sell' && t.cost) i.price = Math.round((total(i) * i.price + t.qty * t.cost) / (total(i) + t.qty) * 100) / 100;
     i.parts.push(change);
     db.trades = db.trades.filter(x => x !== t);
-    log(i.name, `Undid ${t.kind} of ${t.qty} (${t.party}), total now ${total(i)}`);
+    log(i.name, `Deleted ${t.kind} of ${t.qty} (${t.party}), total now ${total(i)}`);
   }
 };
 
@@ -166,34 +190,6 @@ function titleBox(ws, last) {
   });
 }
 
-// Purchases, sales and summary files. They follow the From and To dates on the Reports tab.
-async function report(kind) {
-  const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet(kind);
-  const list = k => db.trades.filter(t => t.kind === k && (!from || t.date >= from) && (!to || t.date <= to));
-  const sum = k => list(k).reduce((a, t) => a + t.total, 0);
-  ws.addRow([`JEMAL ${kind.toUpperCase()}`]);
-  ws.addRow([from || to ? `From ${from || 'start'} to ${to || 'today'}` : 'All dates']);
-  if (kind === 'Summary') {
-    const s = stats();
-    ws.addRows([['Total sales', s.sales], ['Cost of goods sold', s.cogs], ['Net profit from sales', s.profit],
-      ['Profit margin %', Math.round(s.margin * 10) / 10], ['Total purchases', s.purchases], ['Cash flow', s.cash],
-      ['Stock value now', s.stock], ['Expired and expiring value', s.expiring], ['Low stock medicines', s.low]]);
-    if (s.estimated) ws.addRow([`Cost estimated for ${s.estimated} sale(s)`]);
-    ws.addRows([[], ['Top sellers', 'Sales'], ...s.top.map(m => [m.name, m.sales])]);
-    [44, 16].forEach((w, k) => ws.getColumn(k + 1).width = w);
-    ws.getColumn(2).numFmt = '#,##0.##';
-  } else {
-    const buy = kind === 'Purchases', k = buy ? 'buy' : 'sell';
-    ws.addRow(['Date', 'Medicine', buy ? 'Supplier' : 'Customer', ...(buy ? [] : ['Sold by']), 'Qty', 'Price', 'Total']);
-    list(k).forEach(t => ws.addRow([t.date, t.name, t.party, ...(buy ? [] : [t.seller]), t.qty, t.price, t.total]));
-    ws.addRow(['Total', ...Array(buy ? 4 : 5).fill(null), sum(k)]).font = { bold: true };
-    (buy ? [12, 44, 22, 8, 11, 13] : [12, 44, 22, 18, 8, 11, 13]).forEach((w, n) => ws.getColumn(n + 1).width = w);
-    ws.getRow(3).font = { bold: true };
-  }
-  titleBox(ws, kind === 'Summary' ? 'B' : kind === 'Purchases' ? 'F' : 'G');
-  await saveFile(`jemal-${kind.toLowerCase()}.xlsx`, await wb.xlsx.writeBuffer());
-}
-
 async function excel() {
   const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Inventory', { pageSetup: { fitToPage: true, fitToHeight: 0, paperSize: 9 } });
   ws.addRows([['JEMAL INVENTORY'], ['Annual inventory'], ['No', 'Medicine', 'Unit', 'Qty', 'Total Qty', 'Exp Date', 'Unit Price', 'Total Price']]);
@@ -210,11 +206,10 @@ async function excel() {
   }); });
   const stockValue = db.items.reduce((sum, i) => sum + total(i) * (i.price || 0), 0);
   ws.addRow([]);
-  [['Total stock value', stockValue]].forEach(([label, value]) => {
-    const row = ws.addRow([null, label, null, null, null, null, null, value]);
-    ['B', 'H'].forEach(c => row.getCell(c).font = { bold: true });
-    row.getCell('H').numFmt = '#,##0.##';
-  });
+  const quantity = db.items.reduce((sum, i) => sum + total(i), 0);
+  const row = ws.addRow([null, `Total inventory (${db.items.length} medicines)`, null, null, quantity, null, 'Total value', stockValue]);
+  ['B', 'E', 'G', 'H'].forEach(c => row.getCell(c).font = { bold: true });
+  row.getCell('H').numFmt = '#,##0.##';
   await saveFile('jemal-inventory.xlsx', await wb.xlsx.writeBuffer());
 }
 
@@ -253,6 +248,7 @@ $('#cancel').onclick = () => $('dialog').close();
 function editItem(id) {
   const i = db.items.find(x => x.id === id) || { name: '', unit: 'vial', parts: [], price: 0, low: 3 };
   open(id ? 'Edit medicine' : 'Add medicine',
+    field(`Number (1 to ${db.items.length + (id ? 0 : 1)})`, 'no', id ? db.items.indexOf(i) + 1 : db.items.length + 1, 'number', `min="1" max="${db.items.length + (id ? 0 : 1)}" step="1" required`) +
     field('Medicine', 'name', i.name, 'text', 'required') + field('Unit', 'unit', i.unit) +
     field('Total quantity', 'total', total(i), 'number', 'min="0" required') +
     field('Expiry month', 'exp', i.exp, 'month') +
@@ -272,6 +268,16 @@ function trade(kind, id) {
     (buy ? field('Expiry month of this batch', 'exp', '', 'month') : '') +
     field('Date', 'date', today(), 'date', 'required'),
     d => send({ ...d, type: 'trade', kind }));
+}
+function editTrade(id) {
+  const t = db.trades.find(x => x.id === id), buy = t.kind === 'buy';
+  open(`Edit ${buy ? 'purchase' : 'sale'}: ${t.name}`,
+    (buy ? field('Bought from (supplier)', 'party', t.party, 'text', 'required')
+      : field('Sold by', 'seller', t.seller, 'text', 'required') + field('Sold to (customer)', 'party', t.party, 'text', 'required')) +
+    field('Quantity', 'qty', t.qty, 'number', 'min="1" required') +
+    field('Price per unit', 'price', t.price, 'number', 'min="0" step="any" required') +
+    field('Date', 'date', t.date, 'date', 'required'),
+    d => send({ ...d, type: 'editTrade', id }));
 }
 function act(type, id, question) { open(question, '', () => send({ type, id })); }
 const mark = p => `<span class="${p > 0 ? 'plus' : 'minus'}">${p > 0 ? '+' : ''}${p}</span>`;
@@ -304,7 +310,8 @@ function rows() {
   const list = db.trades.filter(t => tab === 'Reports' ? (!from || t.date >= from) && (!to || t.date <= to) : t.kind === tab.toLowerCase() && match(t)).reverse();
   return head(['Date', 'Type', 'Medicine', 'Supplier / Customer', 'Sold by', 'Qty', 'Price', 'Total', '']) + list.map(t =>
     `<tr><td>${esc(t.date)}</td><td class="${t.kind === 'buy' ? 'plus' : 'minus'}">${t.kind}</td><td>${esc(t.name)}</td><td>${esc(t.party)}</td><td>${esc(t.seller)}</td><td>${mark(t.kind === 'buy' ? t.qty : -t.qty)}</td><td>${money(t.price)}</td><td>${money(t.total)}</td>
-    <td><button class="plain" onclick="act('undo',${t.id},'Undo this record and restore stock?')">Undo</button></td></tr>`).join('');
+    <td><details class="menu"><summary aria-label="Actions">☰</summary><div class="drop">
+    <button class="plain" aria-label="Edit" onclick="editTrade(${t.id})">✏️ Edit</button> <button class="plain" aria-label="Delete" onclick="act('undo',${t.id},'Delete this record and reverse its stock?')">🗑️ Delete</button></div></details></td></tr>`).join('');
 }
 function tools() {
   if (tab === 'Reports') {
@@ -319,13 +326,9 @@ function tools() {
 function render() {
   $('nav').innerHTML = ['Inventory', 'Buy', 'Sell', 'History', 'Reports'].map(t =>
     `<button class="${t === tab ? 'on' : ''}" onclick="tab='${t}';query='';render()">${t}</button>`).join('');
-  $('#tools').innerHTML = tools(); $('#table').innerHTML = rows();
+  $('#tools').innerHTML = tools(); $('#table').className = tab.toLowerCase(); $('#table').innerHTML = rows();
 }
-$('#excel').onclick = () => open('Export to Excel',
-  `<div class="choices">${[['Inventory', '📦', 'Stock list with prices'], ['Purchases', '🛒', 'What you bought, from whom'],
-    ['Sales', '💵', 'What you sold, and to whom'], ['Summary', '📊', 'Profit, stock and top sellers']]
-    .map(([k, icon, text], n) => `<label class="choice"><input type="radio" name="kind" value="${k}" ${n ? '' : 'checked'}><span>${icon}</span><div><b>${k}</b><i>${text}</i></div></label>`).join('')}</div>`,
-  d => d.kind === 'Inventory' ? excel() : report(d.kind));
+$('#excel').onclick = () => excel().catch(e => open('Excel export failed', esc(e.message), () => {}));
 $('#backup').onclick = () => saveFile('jemal-inventory-backup.json', JSON.stringify(db)).catch(() => {});
 $('#restore').onchange = async e => {
   const text = await e.target.files[0].text(); e.target.value = '';
